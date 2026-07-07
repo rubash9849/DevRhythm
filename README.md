@@ -1,52 +1,105 @@
-DevRhythm
+````markdown
+# DevRhythm
 
-DevRhythm is a lightweight research-oriented PyCharm/IntelliJ plugin that tracks developers’ coding and idle activity patterns.
-It helps researchers and educators study how programming rhythm and self-regulation evolve during software development sessions.
-Activity is measured using keystrokes and mouse clicks, enabling fine-grained detection of active and idle programming behavior.
-🎯 Purpose
+DevRhythm is a lightweight PyCharm/IntelliJ plugin for tracking active and idle programming behavior during normal IDE use. It is designed for research and educational contexts where instructors or researchers want to better understand students' programming rhythms without collecting source code or typed content.
 
-This plugin is part of an ongoing research initiative at Utah State University, led by Dr. John Edwards and developed by Rubash Mali, focused on exploring self-regulated learning behaviors in programming contexts.
+DevRhythm measures activity using only keystroke and mouse-click timing. It does **not** record source code, typed text, screenshots, file contents, or clipboard contents.
 
-DevRhythm provides insights into:
+## Purpose
 
-Coding rhythm and time distribution
+DevRhythm is part of an ongoing research initiative at Utah State University led by Dr. John Edwards and developed by Rubash Mali. The project focuses on studying programming behavior, time-on-task, and self-regulated learning patterns in computing education.
 
-Break frequency and duration
+DevRhythm helps make visible patterns such as:
 
-Active vs. idle intervals during programming sessions
+- Active vs. idle programming time
+- Break frequency and duration
+- Mini-session structure
+- Assignment work distribution
+- Programming rhythm and session fragmentation
 
-Data collection for educational and cognitive analysis
+## Features
 
-⚙️ Features
+- Tracks active and idle programming behavior in real time
+- Uses a five-minute inactivity threshold to distinguish active work from breaks
+- Displays a lightweight status-bar widget with active/idle state
+- Shows total active time and active time in the last 30 minutes
+- Allows users to hide/show the status-bar widget using the IDE status-bar widget menu
+- Includes `Tools → DevRhythm → About DevRhythm` for plugin information
+- Stores data locally in a project-level `.devrhythm` folder
+- Writes a single CSV file: `*_idle_stats.csv`
+- Works across supported JetBrains IDEs, including PyCharm and IntelliJ IDEA
+- Compatible with JetBrains IDE builds `241` through `262.*`
 
-🧠 Tracks active vs. idle developer time in real time
+## Data and Privacy
 
-🪶 Logs data into a project-level folder named .devrythm
+DevRhythm is content-free. It records timing-based interaction summaries only.
 
-🧾 Generates timestamped CSV logs for research or personal analytics
+The plugin does **not** collect:
 
-💡 Displays a status-bar widget that updates between “Active” and “Idle” states
+- Source code
+- Typed text
+- Screenshots
+- File contents
+- Clipboard contents
+- Network-transmitted activity logs
 
-🔔 During extended inactivity, the status bar gently blinks every 5 minutes as a reminder.
+All generated data is stored locally inside the project folder:
 
-🌐 Works on Windows, macOS, and Linux
+```text
+.devrhythm/
+````
 
-🔧 Updated for PyCharm 2024–2025 with deprecated API fixes and improved IntelliJ Platform compatibility (241–252.*)
+The main output file is:
 
-🧩 Installation
-🔹 From Disk
+```text
+<username>_<project>_idle_stats.csv
+```
 
-Download DevRythm-1.0.2.zip
+## Installation
 
-Open PyCharm → Settings → Plugins → ⚙ → Install plugin from disk...
+### From JetBrains Marketplace
 
-Select the ZIP and restart your IDE
-
-🔹 From Marketplace
+DevRhythm is available on the JetBrains Marketplace:
 
 https://plugins.jetbrains.com/plugin/28806-devrhythm
 
-📬 Contact
+### From Disk
+
+1. Download the latest DevRhythm plugin ZIP.
+2. Open PyCharm or IntelliJ IDEA.
+3. Go to `Settings → Plugins`.
+4. Click the gear icon.
+5. Choose `Install Plugin from Disk...`.
+6. Select the DevRhythm ZIP file.
+7. Restart the IDE.
+
+## Usage
+
+After installation, open a project in PyCharm or IntelliJ IDEA. DevRhythm will automatically start tracking timing-based activity for that project.
+
+The status bar shows:
+
+```text
+● Active Time: 3min (3min of last 30 mins)
+```
+
+A green dot means active, and a red dot means idle.
+
+Click the DevRhythm status-bar widget to open plugin information. If the widget is hidden, use:
+
+```text
+Tools → DevRhythm → About DevRhythm
+```
+
+## Development Team
+
+Developed by **Rubash Mali** under the supervision of **Dr. John Edwards** at Utah State University.
+
+## Contact
 
 For academic or research inquiries:
-📧 john.edwards@usu.edu
+
+[john.edwards@usu.edu](mailto:john.edwards@usu.edu)
+
+```
+```
