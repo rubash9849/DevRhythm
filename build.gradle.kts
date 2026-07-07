@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.devrhythm"
-version = "1.0.3"
+version = "2.0.0"
 
 repositories {
     mavenCentral()
@@ -46,11 +46,11 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile> {
 
 tasks.patchPluginXml {
     sinceBuild.set("241")
-    untilBuild.set("253.*")
+    untilBuild.set("262.*")
 }
 
 tasks.buildPlugin {
-    archiveFileName.set("DevRhythm-1.0.3.zip")
+    archiveFileName.set("DevRhythm-2.0.0.zip")
 }
 
 tasks.runIde {

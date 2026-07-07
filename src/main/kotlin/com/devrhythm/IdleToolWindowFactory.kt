@@ -15,9 +15,6 @@ import com.intellij.openapi.wm.WindowManager
 import com.intellij.openapi.wm.ex.ToolWindowManagerListener
 import com.intellij.ui.content.ContentFactory
 import javax.swing.SwingUtilities
-import java.io.BufferedReader
-import java.io.File
-import java.io.FileReader
 import java.util.Timer
 import java.util.TimerTask
 
@@ -49,7 +46,7 @@ class IdleToolWindowFactory : ToolWindowFactory {
     }
 
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
-        // Always ensure there is NO visible panel/tool window, regardless of status.
+        // Always ensure there is NO visible panel/tool window.
         project.putUserData(PANEL_KEY, null)
         project.putUserData(LAST_VISIBLE_KEY, false)
         project.putUserData(LAST_ACTION_KEY, "Close")
@@ -81,35 +78,10 @@ class IdleToolWindowFactory : ToolWindowFactory {
         installToolWindowListeners(project, toolWindow, panel)
         installProjectCloseHook(project, toolWindow)
 
-        val status = project.getUserData(STATUS_KEY) ?: readStatusFromCsv(project)
-
-        if (status == "Show") {
-            project.putUserData(AUTO_SHOW_PENDING_KEY, true)
-            project.putUserData(FIRST_OPEN_LOGGED_KEY, false)
-            SwingUtilities.invokeLater { toolWindow.show(null) }
-        } else {
-            project.putUserData(ENFORCE_HIDE_ON_STARTUP_KEY, true)
-            SwingUtilities.invokeLater {
-                if (toolWindow.isVisible && project.getUserData(ENFORCE_HIDE_ON_STARTUP_KEY) == true) {
-                    project.putUserData(SUPPRESS_CLOSE_LOG_KEY, true)
-                    runCatching { toolWindow.hide(null) }
-                    project.putUserData(LAST_VISIBLE_KEY, false)
-                    project.putUserData(ENFORCE_HIDE_ON_STARTUP_KEY, false)
-                    stopWarning(project)
-                }
-            }
-            val t = javax.swing.Timer(160) {
-                if (toolWindow.isVisible && project.getUserData(ENFORCE_HIDE_ON_STARTUP_KEY) == true) {
-                    project.putUserData(SUPPRESS_CLOSE_LOG_KEY, true)
-                    runCatching { toolWindow.hide(null) }
-                    project.putUserData(LAST_VISIBLE_KEY, false)
-                    project.putUserData(ENFORCE_HIDE_ON_STARTUP_KEY, false)
-                    stopWarning(project)
-                }
-            }
-            t.isRepeats = false
-            t.start()
-        }
+        // Show / Do-not-show experiment condition has been removed.
+        project.putUserData(AUTO_SHOW_PENDING_KEY, true)
+        project.putUserData(FIRST_OPEN_LOGGED_KEY, false)
+        SwingUtilities.invokeLater { toolWindow.show(null) }
 
         if (project.getUserData(DISABLED_KEY) == true) {
             startWarningEvery30s(project)
@@ -124,16 +96,6 @@ class IdleToolWindowFactory : ToolWindowFactory {
                 override fun toolWindowShown(tw: ToolWindow) {
                     if (tw.id != TW_ID) return
 
-                    val status = project.getUserData(STATUS_KEY) ?: readStatusFromCsv(project)
-                    if (status == "Do not Show" && project.getUserData(ENFORCE_HIDE_ON_STARTUP_KEY) == true) {
-                        project.putUserData(ENFORCE_HIDE_ON_STARTUP_KEY, false)
-                        project.putUserData(SUPPRESS_CLOSE_LOG_KEY, true)
-                        runCatching { tw.hide(null) }
-                        project.putUserData(LAST_VISIBLE_KEY, false)
-                        stopWarning(project)
-                        return
-                    }
-
                     if (project.getUserData(LAST_VISIBLE_KEY) == true) return
 
                     // ✅ Use public API for positioning
@@ -147,7 +109,7 @@ class IdleToolWindowFactory : ToolWindowFactory {
                     val autoPending = project.getUserData(AUTO_SHOW_PENDING_KEY) == true
                     val firstOpenLogged = project.getUserData(FIRST_OPEN_LOGGED_KEY) == true
                     val actionType = when {
-                        status == "Show" && autoPending && !firstOpenLogged -> "Auto"
+                        autoPending && !firstOpenLogged -> "Auto"
                         else -> "Manual"
                     }
                     project.putUserData(AUTO_SHOW_PENDING_KEY, false)
@@ -161,16 +123,6 @@ class IdleToolWindowFactory : ToolWindowFactory {
                     val tw = manager.getToolWindow(TW_ID) ?: return
                     val nowVisible = tw.isVisible
                     val wasVisible = project.getUserData(LAST_VISIBLE_KEY) == true
-
-                    val status = project.getUserData(STATUS_KEY) ?: readStatusFromCsv(project)
-                    if (status == "Do not Show" && project.getUserData(ENFORCE_HIDE_ON_STARTUP_KEY) == true && nowVisible) {
-                        project.putUserData(ENFORCE_HIDE_ON_STARTUP_KEY, false)
-                        project.putUserData(SUPPRESS_CLOSE_LOG_KEY, true)
-                        runCatching { tw.hide(null) }
-                        project.putUserData(LAST_VISIBLE_KEY, false)
-                        stopWarning(project)
-                        return
-                    }
 
                     if (nowVisible == wasVisible) return
 
@@ -190,7 +142,7 @@ class IdleToolWindowFactory : ToolWindowFactory {
                         val autoPending = project.getUserData(AUTO_SHOW_PENDING_KEY) == true
                         val firstOpenLogged = project.getUserData(FIRST_OPEN_LOGGED_KEY) == true
                         val actionType = when {
-                            status == "Show" && autoPending && !firstOpenLogged -> "Auto"
+                            autoPending && !firstOpenLogged -> "Auto"
                             else -> "Manual"
                         }
                         project.putUserData(AUTO_SHOW_PENDING_KEY, false)
@@ -288,26 +240,4 @@ class IdleToolWindowFactory : ToolWindowFactory {
         n.notify(project)
     }
 
-    private fun projectDataDir(project: Project): File {
-        val base = project.basePath ?: System.getProperty("user.home")
-        val dir = File(base, ".devrhythm")
-        if (!dir.exists()) dir.mkdirs()
-        return dir
-    }
-
-    private fun readStatusFromCsv(project: Project): String? {
-        return try {
-            val baseDir = projectDataDir(project)
-            val user = System.getProperty("user.name")
-            val file = File(baseDir, "${user}_${project.name}_status.csv")
-            if (!file.exists()) return null
-            BufferedReader(FileReader(file)).use { br ->
-                br.readLine() ?: return null
-                val row = br.readLine() ?: return null
-                val parts = row.split(",")
-                val status = parts.last().trim()
-                if (status == "Show" || status == "Do not Show") status else null
-            }
-        } catch (_: Exception) { null }
-    }
 }

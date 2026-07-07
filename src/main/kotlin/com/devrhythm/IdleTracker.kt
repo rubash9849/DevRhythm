@@ -2,6 +2,7 @@ package com.devrhythm
 
 import com.intellij.ide.DataManager
 import com.intellij.ide.IdeEventQueue
+import com.intellij.ide.util.PropertiesComponent
 import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
@@ -37,11 +38,11 @@ import java.io.FileReader
 import java.io.FileWriter
 import java.math.BigDecimal
 import java.math.RoundingMode
-import java.security.SecureRandom
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.ArrayDeque
 import java.util.Timer
 import java.util.TimerTask
 import java.util.concurrent.atomic.AtomicBoolean
@@ -58,9 +59,9 @@ class IdleTracker : StartupActivity, StartupActivity.DumbAware {
 
     companion object {
         private val WELCOME_SEEN_KEY: Key<Boolean> = Key.create("DevRhythm.WelcomeSeen")
+        private const val WELCOME_SEEN_PROPERTY_PREFIX: String = "DevRhythm.WelcomeSeen.Project.v1_0_8."
         private val SESSION_START_INSTANT_KEY: Key<Instant> = Key.create("DevRhythm.SessionStartInstant")
         private val OPEN_BALLOON_KEY: Key<Balloon> = Key.create("DevRhythm.OpenBalloonRef")
-        private val BALLOON_CLOSED_EXPLICITLY_KEY: Key<Boolean> = Key.create("DevRhythm.BalloonClosedExplicitly")
 
         val FIRST_INPUT_SEEN_KEY: Key<Boolean> = Key.create("DevRhythm.FirstInputSeen")
         val SESSION_ARMED_KEY: Key<Boolean> = Key.create("DevRhythm.SessionArmed")
@@ -69,6 +70,9 @@ class IdleTracker : StartupActivity, StartupActivity.DumbAware {
         private val TIME_FMT_MICROS = DateTimeFormatter.ofPattern("HH:mm:ss.SSSSSS").withZone(ZoneId.systemDefault())
 
         private const val IDLE_THRESHOLD_NS: Long = 300_000_000_000L // 5 min in ns
+        private const val WINDOW_NS: Long = 1_800_000_000_000L // 30 min in ns
+        private const val KEEP_NS: Long = 2_400_000_000_000L // 40 min in ns
+        private const val WINDOW_SECONDS: Int = 1800
     }
 
     override fun runActivity(project: Project) {
@@ -112,16 +116,13 @@ class IdleTracker : StartupActivity, StartupActivity.DumbAware {
         val formattedStartTimeMicros = TIME_FMT_MICROS.format(appStartInstant)
 
         project.putUserData(SESSION_START_INSTANT_KEY, appStartInstant)
-
-        ensureProjectStatusCsvRandom(project, userName, project.name)
-        val projectStatus = readProjectStatus(project, userName)
-        project.putUserData(IdleToolWindowFactory.STATUS_KEY, projectStatus)
         project.putUserData(IdleToolWindowFactory.SESSION_START_MS_KEY, appStartEpochMicros)
 
         // ✅ FIXED: No more internal StatusBar.removeWidget() calls
         // Widget visibility is controlled by DevRhythmStatusBarWidgetFactory.isAvailable()
+        // The old Show / Do-not-show experiment condition has been removed.
 
-        maybeShowWelcomeOnce(project, projectStatus, userName, formattedStartDate, formattedStartTimeMicros, appStartEpochMicros)
+        maybeShowWelcomeOnce(project)
 
         val csvFile = resolveCsv(project, userName)
         val historicalTotalMicros = sumCsvSecondsAsMicros(csvFile, listOf("Total Time (sec)"))
@@ -129,6 +130,10 @@ class IdleTracker : StartupActivity, StartupActivity.DumbAware {
 
         var lastInputNano = appStartNano
         var inputCount = 0
+
+        // Recent input timestamps for the previous-30-minute status-bar display.
+        // This state lives in IdleTracker instead of the widget so hide/show does not reset it.
+        val recentInputs: ArrayDeque<Long> = ArrayDeque()
 
         var totalActiveNanos = 0L
         var currentSessionNanos = 0L
@@ -141,6 +146,64 @@ class IdleTracker : StartupActivity, StartupActivity.DumbAware {
         var breakCount = 0
         var maxBreakNanos = 0L
         var minBreakNanos = Long.MAX_VALUE
+
+        fun trimRecentInputs(nowNano: Long) {
+            val keepFrom = nowNano - KEEP_NS
+            while (recentInputs.isNotEmpty() && recentInputs.first() < keepFrom) {
+                recentInputs.removeFirst()
+            }
+        }
+
+        /**
+         * STRICT CLOSED-GAP previous-30-minute computation.
+         * - Count only inter-input gaps shorter than the 5-minute threshold.
+         * - Left-clip carry-in gaps at the window start.
+         * - Do not count the open right-edge tail after the final input.
+         */
+        fun computeActiveInLastWindowAt(endNano: Long): Long {
+            val winEnd = endNano
+            val winStart = winEnd - WINDOW_NS
+
+            trimRecentInputs(endNano)
+
+            var prevBeforeWindow: Long? = null
+            val windowInputs = ArrayList<Long>()
+
+            for (t in recentInputs) {
+                if (t < winStart) {
+                    prevBeforeWindow = t
+                } else if (t <= winEnd) {
+                    windowInputs.add(t)
+                } else {
+                    break
+                }
+            }
+
+            var activeNs = 0L
+
+            val firstInside = windowInputs.firstOrNull()
+            if (prevBeforeWindow != null && firstInside != null) {
+                val gap = firstInside - prevBeforeWindow!!
+                if (gap > 0L && gap < IDLE_THRESHOLD_NS) {
+                    val left = max(prevBeforeWindow!!, winStart)
+                    val right = firstInside
+                    if (right > left) activeNs += (right - left)
+                }
+            }
+
+            for (i in 0 until windowInputs.size - 1) {
+                val a = windowInputs[i]
+                val b = windowInputs[i + 1]
+                val gap = b - a
+                if (gap > 0L && gap < IDLE_THRESHOLD_NS) {
+                    val left = max(a, winStart)
+                    val right = min(b, winEnd)
+                    if (right > left) activeNs += (right - left)
+                }
+            }
+
+            return activeNs.coerceIn(0L, WINDOW_NS)
+        }
 
         fun window(): IdleToolWindowPanel? = project.getUserData(IdleToolWindowFactory.PANEL_KEY)
 
@@ -168,6 +231,7 @@ class IdleTracker : StartupActivity, StartupActivity.DumbAware {
             val totalProjectMicros = historicalTotalMicros + ((nowNano - appStartNano) / 1_000L)
             val liveActiveMicros = if (armed) (totalActiveNanos + currentSessionNanos) else 0L
             val totalActiveMicros = historicalActiveMicros + (liveActiveMicros / 1_000L)
+            val last30ActiveMs = if (armed) computeActiveInLastWindowAt(nowNano) / 1_000_000L else 0L
 
             SwingUtilities.invokeLater {
                 window()?.updateSummary(
@@ -178,7 +242,7 @@ class IdleTracker : StartupActivity, StartupActivity.DumbAware {
                 runCatching {
                     project.messageBus
                         .syncPublisher(DevRhythmEvents.TOPIC)
-                        .onTick(totalProjectMicros / 1_000L, totalActiveMicros / 1_000L, isIdleNow)
+                        .onTick(totalProjectMicros / 1_000L, totalActiveMicros / 1_000L, last30ActiveMs, isIdleNow)
                 }
             }
         }
@@ -190,6 +254,9 @@ class IdleTracker : StartupActivity, StartupActivity.DumbAware {
         fun handleInput(nowNano: Long) {
             if (disabled.get()) return
             inputCount++
+
+            recentInputs.addLast(nowNano)
+            trimRecentInputs(nowNano)
 
             runCatching {
                 project.messageBus
@@ -318,6 +385,11 @@ class IdleTracker : StartupActivity, StartupActivity.DumbAware {
         )
 
         val disposable = Disposable {
+            // Clean up the per-project update timer on normal project disposal.
+            // Without this, reopening projects can leave daemon timer tasks alive.
+            runCatching { updateTimer.cancel() }
+            runCatching { updateTimer.purge() }
+
             disabledNoticeTimer?.cancel()
             disabledNoticeTimer = null
             if (disabled.get()) return@Disposable
@@ -331,81 +403,51 @@ class IdleTracker : StartupActivity, StartupActivity.DumbAware {
         Disposer.register(project, disposable)
     }
 
-    private fun maybeShowWelcomeOnce(
-        project: Project,
-        projectStatus: String?,
-        userName: String,
-        sessionStartDate: String,
-        sessionStartTimeMicros: String,
-        sessionStartEpochMicros: Long
-    ) {
-        if (project.getUserData(IdleToolWindowFactory.DISABLED_KEY) == true) return
-        if (projectStatus != "Show") return
-        if (project.getUserData(WELCOME_SEEN_KEY) == true) return
 
-        val popupCount = countPopupCloseRows(project, userName)
-        if (popupCount >= 2) return
+    private fun welcomeSeenProperty(project: Project): String {
+        val stableProjectId = project.basePath ?: project.name
+        return WELCOME_SEEN_PROPERTY_PREFIX + stableProjectId.hashCode().toString()
+    }
+
+    private fun maybeShowWelcomeOnce(project: Project) {
+        if (project.getUserData(IdleToolWindowFactory.DISABLED_KEY) == true) return
+        if (project.getUserData(WELCOME_SEEN_KEY) == true) return
+        val propertyKey = welcomeSeenProperty(project)
+        if (PropertiesComponent.getInstance().getBoolean(propertyKey, false)) return
 
         ApplicationManager.getApplication().invokeLater {
             if (project.getUserData(IdleToolWindowFactory.DISABLED_KEY) == true) return@invokeLater
-            tryShowWelcomeWhenWidgetReady(
-                project = project,
-                userName = userName,
-                sessionStartDate = sessionStartDate,
-                sessionStartTimeMicros = sessionStartTimeMicros,
-                sessionStartEpochMicros = sessionStartEpochMicros,
-                existingRowsCount = popupCount,
-                attempt = 0
-            )
+            tryShowWelcomeWhenWidgetReady(project = project, attempt = 0)
         }
     }
 
     // ✅ FIXED: No internal StatusBar API usage - using component-based approach
-    private fun tryShowWelcomeWhenWidgetReady(
-        project: Project,
-        userName: String,
-        sessionStartDate: String,
-        sessionStartTimeMicros: String,
-        sessionStartEpochMicros: Long,
-        existingRowsCount: Int,
-        attempt: Int
-    ) {
+    private fun tryShowWelcomeWhenWidgetReady(project: Project, attempt: Int) {
         if (project.getUserData(IdleToolWindowFactory.DISABLED_KEY) == true) return
 
         // ✅ FIXED: Use public WindowManager API instead of StatusBar internal APIs
         val frame = WindowManager.getInstance().getFrame(project)
         if (frame != null) {
-            if (showWelcomeBalloonAtFrame(
-                    project, userName, sessionStartDate, sessionStartTimeMicros, sessionStartEpochMicros, existingRowsCount, frame
-                )
-            ) {
+            if (showWelcomeBalloonAtFrame(project, frame)) {
                 project.putUserData(WELCOME_SEEN_KEY, true)
+                PropertiesComponent.getInstance().setValue(welcomeSeenProperty(project), true)
             }
             return
         }
 
-        if (attempt >= 10) return
+        if (attempt >= 100) return
         javax.swing.Timer(300) {
-            tryShowWelcomeWhenWidgetReady(
-                project, userName, sessionStartDate, sessionStartTimeMicros, sessionStartEpochMicros, existingRowsCount, attempt + 1
-            )
+            tryShowWelcomeWhenWidgetReady(project, attempt + 1)
         }.apply { isRepeats = false; start() }
     }
 
     // ✅ FIXED: No internal StatusBar API usage - shows balloon just above status bar
     private fun showWelcomeBalloonAtFrame(
         project: Project,
-        userName: String,
-        sessionStartDate: String,
-        sessionStartTimeMicros: String,
-        sessionStartEpochMicros: Long,
-        existingRowsCount: Int,
         frame: java.awt.Component
     ): Boolean {
         try {
             if (project.getUserData(IdleToolWindowFactory.DISABLED_KEY) == true) return false
-
-            val popupLife = 3 - existingRowsCount
 
             val panel = javax.swing.JPanel().apply {
                 layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
@@ -446,8 +488,11 @@ class IdleTracker : StartupActivity, StartupActivity.DumbAware {
             panel.add(javax.swing.Box.createVerticalStrut(8))
             val desc = javax.swing.JLabel(
                 "<html>Shows your <b>total active time</b> and your <b>active time in last 30 mins</b> <i>(refreshes per minute)</i>.<br><br>" +
-                        "Activity is measured with keystrokes and mouse clicks <br>" +
-                        "See the DevRhythm Status Bar below<br></html>"            ).apply {
+                        "Activity is measured with keystrokes and mouse clicks.<br>" +
+                        "Click the DevRhythm status bar any time to reopen this information.<br>" +
+                        "If you hide it, reopen info from Tools → DevRhythm → About DevRhythm.<br>" +
+                        "Hide/show it from the status-bar widget menu if needed.<br></html>"
+            ).apply {
                 font = font.deriveFont(14f)
                 alignmentX = java.awt.Component.CENTER_ALIGNMENT
             }
@@ -481,40 +526,18 @@ class IdleTracker : StartupActivity, StartupActivity.DumbAware {
             // ✅ FIXED: Proper disposal with project as parent
             Disposer.register(project, balloon)
 
-            // Track if balloon was closed explicitly (via close button)
-            project.putUserData(BALLOON_CLOSED_EXPLICITLY_KEY, false)
-
-            var wasExplicitlyClosed = false
-
-            // ✅ Auto-close after 5 minutes (300,000 ms) - no logging for auto-close
+            // ✅ Auto-close after 5 minutes (300,000 ms). No CSV is written for the popup.
             val autoCloseTimer = javax.swing.Timer(300000) {
-                if (!balloon.isDisposed && !wasExplicitlyClosed) {
-                    // Auto-close - don't log this
+                if (!balloon.isDisposed) {
                     balloon.hide()
                     project.putUserData(OPEN_BALLOON_KEY, null)
                 }
             }.apply { isRepeats = false; start() }
 
-            // Simple approach: assume any hide within first few seconds is explicit close
-            // (users don't auto-close immediately, but close button clicks happen quickly)
-            val explicitCloseTimer = javax.swing.Timer(5000) {
-                // After 5 seconds, any close is considered explicit
-                wasExplicitlyClosed = true
-            }.apply { isRepeats = false; start() }
-
-            // Monitor balloon state
             val balloonMonitorTimer = javax.swing.Timer(100) {
                 if (balloon.isDisposed) {
-                    if (wasExplicitlyClosed) {
-                        // Log explicit close
-                        logBalloonClose(
-                            project, userName, sessionStartDate, sessionStartTimeMicros,
-                            sessionStartEpochMicros, popupLife
-                        )
-                    }
-                    // Stop all timers
                     autoCloseTimer.stop()
-                    explicitCloseTimer.stop()
+                    project.putUserData(OPEN_BALLOON_KEY, null)
                     (it.source as javax.swing.Timer).stop()
                 }
             }.apply { isRepeats = true; start() }
@@ -530,65 +553,11 @@ class IdleTracker : StartupActivity, StartupActivity.DumbAware {
         }
     }
 
-    private fun logBalloonClose(
-        project: Project,
-        userName: String,
-        sessionStartDate: String,
-        sessionStartTimeMicros: String,
-        sessionStartEpochMicros: Long,
-        popupLife: Int
-    ) {
-        val closeInstant = Instant.now()
-        appendPopupCloseRow(
-            project = project,
-            userName = userName,
-            projectName = project.name,
-            sessionStartDate = sessionStartDate,
-            sessionStartTimeMicros = sessionStartTimeMicros,
-            sessionStartEpochMicros = sessionStartEpochMicros,
-            closeDate = DATE_FMT.format(closeInstant),
-            closeTimeMicros = TIME_FMT_MICROS.format(closeInstant),
-            closeEpochMicros = epochMicros(closeInstant),
-            popupLife = popupLife
-        )
-        project.putUserData(OPEN_BALLOON_KEY, null)
-    }
-
     private fun projectDataDir(project: Project): File {
         val base = project.basePath ?: System.getProperty("user.home")
         val dir = File(base, ".devrhythm")
         if (!dir.exists()) dir.mkdirs()
         return dir
-    }
-
-    private fun ensureProjectStatusCsvRandom(project: Project, userName: String, projectName: String) {
-        val baseDir = projectDataDir(project)
-        val file = File(baseDir, "${userName}_${projectName}_status.csv")
-        if (file.exists()) return
-        runCatching {
-            file.parentFile?.mkdirs()
-            val r = try { SecureRandom.getInstanceStrong().nextDouble() } catch (_: Exception) { SecureRandom().nextDouble() }
-            val status = if (r < 0.5) "Show" else "Do not Show"
-            val now = Instant.now()
-            val epochUs = epochMicros(now)
-            FileWriter(file, false).use { w ->
-                w.write("Username,Project,Date,Time,Epoch (us),Random,Status\n")
-                w.write("$userName,$projectName,${DATE_FMT.format(now)},${TIME_FMT_MICROS.format(now)},$epochUs,${String.format(Locale.US, "%.6f", r)},$status\n")
-            }
-        }
-    }
-
-    private fun readProjectStatus(project: Project, userName: String): String? {
-        val baseDir = projectDataDir(project)
-        val file = File(baseDir, "${userName}_${project.name}_status.csv")
-        if (!file.exists()) return null
-        return try {
-            BufferedReader(FileReader(file)).use { br ->
-                br.readLine() ?: return null
-                val row = br.readLine() ?: return null
-                row.split(",").last().trim()
-            }
-        } catch (_: Exception) { null }
     }
 
     private fun writeFinalRow(
@@ -710,67 +679,6 @@ class IdleTracker : StartupActivity, StartupActivity.DumbAware {
                 sumMicros.setScale(0, RoundingMode.HALF_UP).longValueExact()
             }
         } catch (_: Exception) { 0L }
-    }
-
-    private fun popupCloseCsv(project: Project, userName: String): File {
-        val dir = projectDataDir(project)
-        return File(dir, "${userName}_${project.name}_popup_close.csv").apply { parentFile?.mkdirs() }
-    }
-
-    private fun countPopupCloseRows(project: Project, userName: String): Int {
-        val file = popupCloseCsv(project, userName)
-        if (!file.exists()) return 0
-        return try {
-            BufferedReader(FileReader(file)).use { br ->
-                var count = 0
-                val first = br.readLine()
-                if (first != null && first.startsWith("Username,Project,")) {
-                    // header present
-                } else if (first != null) {
-                    count++
-                }
-                while (br.readLine() != null) count++
-                count
-            }
-        } catch (_: Exception) { 0 }
-    }
-
-    private fun appendPopupCloseRow(
-        project: Project,
-        userName: String,
-        projectName: String,
-        sessionStartDate: String,
-        sessionStartTimeMicros: String,
-        sessionStartEpochMicros: Long,
-        closeDate: String,
-        closeTimeMicros: String,
-        closeEpochMicros: Long,
-        popupLife: Int
-    ) {
-        val file = popupCloseCsv(project, userName)
-        runCatching {
-            val writeHeader = !file.exists()
-            FileWriter(file, true).use { w ->
-                if (writeHeader) {
-                    w.write(
-                        "Username,Project,Session Start Date,Session Start Time,Session Start Epoch (us),Popup Close Date,Popup Close Time,Popup Close Epoch (us),popup_life\n"
-                    )
-                }
-                w.write(
-                    listOf(
-                        userName,
-                        projectName,
-                        sessionStartDate,
-                        sessionStartTimeMicros,
-                        sessionStartEpochMicros.toString(),
-                        closeDate,
-                        closeTimeMicros,
-                        closeEpochMicros.toString(),
-                        popupLife.toString()
-                    ).joinToString(separator = ",", postfix = "\n")
-                )
-            }
-        }
     }
 
     private class CircleDotIcon(

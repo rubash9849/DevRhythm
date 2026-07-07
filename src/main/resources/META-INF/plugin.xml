@@ -1,31 +1,32 @@
 <idea-plugin>
     <id>com.devrhythm.devrhythm</id>
     <name>DevRhythm</name>
-    <version>1.0.3</version>
+    <version>2.0.0</version>
 
     <vendor email="john.edwards@usu.edu"
             url="https://edwardsjohnmartin.github.io/people/index.html">
         Dr. John Edwards — Utah State University
     </vendor>
 
-    <idea-version since-build="241" until-build="253.*"/>
+    <idea-version since-build="241" until-build="262.*"/>
 
     <depends>com.intellij.modules.platform</depends>
 
     <description><![CDATA[
         <h2>DevRhythm — Coding Rhythm & Idle Analytics</h2>
         <p>
-            <b>DevRhythm</b> tracks coding activity, idle behavior, project engagement,
-            and provides rich analytics for research in programming education.
+            <b>DevRhythm</b> tracks coding activity, idle behavior, and project engagement
+            for research in programming education.
         </p>
 
         <h3>Features:</h3>
         <ul>
             <li>Real-time coding activity tracking</li>
-            <li>Idle time detection and analysis</li>
-            <li>Project engagement metrics</li>
-            <li>Status bar widget with visual activity indicator for quick monitoring</li>
-            <li>Dedicated tool window for detailed analytics</li>
+            <li>Idle time detection using a five-minute inactivity threshold</li>
+            <li>Status bar widget with visual active/idle indicator</li>
+            <li>Total active time and active time in the last 30 minutes</li>
+            <li>Clickable About popup from the status bar widget</li>
+            <li>Tools menu option for About DevRhythm</li>
         </ul>
 
         <h3>Development Team:</h3>
@@ -36,43 +37,53 @@
 
         <h3>Privacy Notice:</h3>
         <p>
-            This plugin collects coding activity data for research purposes in programming education.
-            Activity is measured with <b>keystrokes and mouse clicks</b>.
+            This plugin collects content-free coding activity data for research purposes
+            in programming education. Activity is measured using <b>keystroke and mouse-click timing</b>.
+            It does <b>not</b> record source code, typed text, screenshots, file contents, or clipboard contents.
             Data is stored locally in a <code>.devrhythm</code> folder within each project.
         </p>
     ]]></description>
 
     <change-notes><![CDATA[
-        <h3>Version 1.0.3</h3>
+        <h3>Version 2.0.0</h3>
         <ul>
-            <li>Added visual blinking effect to status bar widget during active coding sessions</li>
-            <li>Clarified activity measurement definition</li>
-            <li>Minor documentation updates</li>
+            <li>Changed Tools menu label to About DevRhythm</li>
+            <li>Welcome balloon now appears once per project</li>
+            <li>Status bar widget remains always available</li>
+            <li>Last-30-minute active-time display survives status-bar hide/show</li>
+            <li>Removed Show / Do Not Show experiment condition</li>
+            <li>Only idle stats CSV is written</li>
+            <li>Extended JetBrains IDE compatibility through build 262.*</li>
         </ul>
     ]]></change-notes>
 
     <extensions defaultExtensionNs="com.intellij">
 
-        <!-- Status Bar Widget -->
         <statusBarWidgetFactory
+                id="DevRhythmStatusBarWidget"
                 implementation="com.devrhythm.DevRhythmStatusBarWidgetFactory"
-                id="DevRhythmStatusWidget"
                 order="first"/>
 
-        <!-- Startup Activity -->
         <postStartupActivity implementation="com.devrhythm.IdleTracker"/>
 
-        <!-- Idle Tool Window -->
-        <toolWindowFactory
-                id="DevRhythmIdle"
-                anchor="right"
-                factoryClass="com.devrhythm.IdleToolWindowFactory"/>
-
-        <!-- Notifications -->
         <notificationGroup
                 id="DevRhythm"
                 displayType="BALLOON"
                 isLogByDefault="false"/>
+
     </extensions>
+
+    <actions>
+        <group id="DevRhythm.ToolsMenu"
+               text="DevRhythm"
+               popup="true">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+
+            <action id="DevRhythm.AboutAction"
+                    class="com.devrhythm.DevRhythmAboutAction"
+                    text="About DevRhythm"
+                    description="Show information about DevRhythm"/>
+        </group>
+    </actions>
 
 </idea-plugin>
